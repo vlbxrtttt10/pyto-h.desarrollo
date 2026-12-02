@@ -5,6 +5,14 @@ const SEVERITY_STYLES = {
   critical: 'bg-rose-500/20 text-rose-800 dark:bg-rose-600/25 dark:text-rose-300',
 }
 
+// La API guarda la severidad en ingles; en pantalla se muestra en espanol
+const SEVERITY_LABELS = {
+  low: 'Baja',
+  medium: 'Media',
+  high: 'Alta',
+  critical: 'Critica',
+}
+
 const CAUSE_LABELS = {
   overheating: 'Sobrecalentamiento',
   overpressure: 'Sobrepresion',
@@ -19,7 +27,7 @@ export function SeverityBadge({ severity }) {
         SEVERITY_STYLES[severity] || SEVERITY_STYLES.low
       }`}
     >
-      {severity}
+      {SEVERITY_LABELS[severity] || severity}
     </span>
   )
 }
