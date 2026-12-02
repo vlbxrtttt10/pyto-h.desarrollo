@@ -75,8 +75,6 @@ services:
       <<: *backend-env
       RUN_MIGRATIONS: "true"
       SEED_DEMO: ${SEED_DEMO:-true}
-      # Al sembrar no hay a quien notificar en tiempo real (Reverb aun no arranca)
-      BROADCAST_CONNECTION: log
     command: ["php", "-r", "echo \"[aleri] Base de datos lista\\n\";"]
     healthcheck:
       disable: true

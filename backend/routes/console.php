@@ -3,6 +3,7 @@
 use App\Models\User;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
 
 Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
@@ -17,9 +18,13 @@ Artisan::command('aleri:seed-if-empty {--demo : Cargar tambien los equipos y lec
         return;
     }
 
-    $this->call('db:seed', ['--force' => true]);
+    // Todo o nada: si algo falla a mitad de la siembra no quedan datos a medias,
+    // y el siguiente arranque vuelve a intentarlo desde cero
+    DB::transaction(function () {
+        $this->call('db:seed', ['--force' => true]);
 
-    if ($this->option('demo')) {
-        $this->call('db:seed', ['--class' => 'DemoDataSeeder', '--force' => true]);
-    }
+        if ($this->option('demo')) {
+            $this->call('db:seed', ['--class' => 'DemoDataSeeder', '--force' => true]);
+        }
+    });
 })->purpose('Sembrar la base de datos solo si esta vacia');
