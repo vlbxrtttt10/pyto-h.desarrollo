@@ -27,24 +27,30 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: production-backend
-      url: ${{ vars.RENDER_API_URL }}
+      url: ${{ vars.RENDER_API_URL || format('{0}/{1}', github.server_url, github.repository) }}
     env:
       RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
       RENDER_API_URL: ${{ vars.RENDER_API_URL }}
     steps:
+      # Mientras no esten configurados los secretos, se omite el despliegue sin fallar
       - name: Verificar configuracion
+        id: check
         run: |
           if [ -z "$RENDER_DEPLOY_HOOK_URL" ] || [ -z "$RENDER_API_URL" ]; then
-            echo "::error::Faltan el secreto RENDER_DEPLOY_HOOK_URL o la variable RENDER_API_URL (Settings > Secrets and variables > Actions)"
-            exit 1
+            echo "::warning::Despliegue omitido: faltan el secreto RENDER_DEPLOY_HOOK_URL o la variable RENDER_API_URL (Settings > Secrets and variables > Actions)"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
           fi
 
       # Render reconstruye la imagen desde backend/Dockerfile y migra la base al arrancar
       - name: Disparar el despliegue en Render
+        if: steps.check.outputs.ok == 'true'
         run: curl -fsS -X POST "$RENDER_DEPLOY_HOOK_URL" > /dev/null
 
       # El plan gratuito tarda en construir y "despertar": se espera hasta 15 minutos
       - name: Esperar a que la API responda
+        if: steps.check.outputs.ok == 'true'
         run: |
           sleep 60
           for i in $(seq 1 56); do
@@ -65,7 +71,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: production-frontend
-      url: ${{ vars.NETLIFY_SITE_URL }}
+      url: ${{ vars.NETLIFY_SITE_URL || format('{0}/{1}', github.server_url, github.repository) }}
     env:
       NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
       NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
@@ -77,23 +83,29 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Verificar configuracion
+        id: check
         run: |
           if [ -z "$NETLIFY_AUTH_TOKEN" ] || [ -z "$NETLIFY_SITE_ID" ] || [ -z "$RENDER_API_URL" ]; then
-            echo "::error::Faltan los secretos NETLIFY_AUTH_TOKEN / NETLIFY_SITE_ID o la variable RENDER_API_URL"
-            exit 1
+            echo "::warning::Despliegue omitido: faltan los secretos NETLIFY_AUTH_TOKEN / NETLIFY_SITE_ID o la variable RENDER_API_URL"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
           fi
 
       - uses: actions/setup-node@v4
+        if: steps.check.outputs.ok == 'true'
         with:
           node-version: '22'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
       - name: Instalar dependencias
+        if: steps.check.outputs.ok == 'true'
         run: npm ci
 
       # La API y los WebSockets apuntan al backend en Render (HTTPS / WSS por el puerto 443)
       - name: Build apuntando al backend en Render
+        if: steps.check.outputs.ok == 'true'
         run: |
           API="${RENDER_API_URL%/}"
           export VITE_API_URL="$API/api"
@@ -103,6 +115,7 @@ jobs:
           npm run build
 
       - name: Publicar en Netlify
+        if: steps.check.outputs.ok == 'true'
         run: npx --yes netlify-cli@17 deploy --prod --dir=dist --site="$NETLIFY_SITE_ID" --auth="$NETLIFY_AUTH_TOKEN" --message="${GITHUB_SHA::7}"
 
   images:
