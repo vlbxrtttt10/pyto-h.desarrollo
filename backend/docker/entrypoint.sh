@@ -43,17 +43,28 @@ sed -e "s/__PORT__/${PORT}/g" -e "s/__REVERB_PORT__/${REVERB_SERVER_PORT}/g" \
 # Esperar a que la base de datos acepte conexiones
 php /etc/aleri/wait-for-db.php
 
+# Si el contenedor se reinicia, descartar la configuracion cacheada del arranque anterior
+php artisan config:clear --no-ansi > /dev/null
+
+# Migraciones y siembra ANTES de cachear la configuracion, con los eventos de tiempo
+# real enviados al log: Reverb todavia no esta corriendo en este punto del arranque.
+if [ "$RUN_MIGRATIONS" = "true" ]; then
+    if [ "$MIGRATE_FRESH" = "true" ]; then
+        echo "[aleri] MIGRATE_FRESH=true: se borra y se vuelve a crear la base de datos"
+        BROADCAST_CONNECTION=log php artisan migrate:fresh --force --no-ansi
+    else
+        BROADCAST_CONNECTION=log php artisan migrate --force --no-ansi
+    fi
+
+    if [ "$SEED_DEMO" = "true" ]; then
+        BROADCAST_CONNECTION=log php artisan aleri:seed-if-empty --demo --no-ansi
+    else
+        BROADCAST_CONNECTION=log php artisan aleri:seed-if-empty --no-ansi
+    fi
+fi
+
 # Cachear configuracion y rutas con los valores reales de este entorno
 php artisan config:cache --no-ansi > /dev/null
 php artisan route:cache --no-ansi > /dev/null
-
-if [ "$RUN_MIGRATIONS" = "true" ]; then
-    php artisan migrate --force --no-ansi
-    if [ "$SEED_DEMO" = "true" ]; then
-        php artisan aleri:seed-if-empty --demo --no-ansi
-    else
-        php artisan aleri:seed-if-empty --no-ansi
-    fi
-fi
 
 exec "$@"
