@@ -1,0 +1,2 @@
+# Netlify: cualquier ruta de la SPA (/equipos, /reportes...) carga index.html
+/*    /index.html   200
