@@ -1,0 +1,165 @@
+# Aleri completo en contenedores.
+#
+#   docker compose up -d --build              # levantar el sistema
+#   docker compose --profile demo up -d       # ... y ademas el simulador de sensores
+#   docker compose up -d --scale backend=3    # escalar la API a 3 replicas
+#   docker compose down                       # detener (los datos quedan en el volumen)
+#
+# La aplicacion queda en http://localhost:${ALERI_PORT:-8000}
+# Usuario: admin@aleri.mining / password
+
+name: aleri
+
+x-backend: &backend-base
+  build:
+    context: ./backend
+  image: ${ALERI_IMAGE_PREFIX:-aleri}-backend:${ALERI_TAG:-latest}
+  restart: unless-stopped
+  environment: &backend-env
+    APP_NAME: Aleri
+    APP_ENV: production
+    APP_DEBUG: "false"
+    APP_URL: http://localhost:${ALERI_PORT:-8000}
+    APP_KEY: ${APP_KEY:-}
+    FRONTEND_URL: http://localhost:${ALERI_PORT:-8000}
+    DB_CONNECTION: mysql
+    DB_HOST: db
+    DB_PORT: "3306"
+    DB_DATABASE: ${DB_DATABASE:-aleri}
+    DB_USERNAME: ${DB_USERNAME:-aleri}
+    DB_PASSWORD: ${DB_PASSWORD:-aleri-secret}
+    # El backend publica los eventos en el contenedor de Reverb por la red interna
+    BROADCAST_CONNECTION: reverb
+    REVERB_APP_ID: aleri
+    REVERB_APP_KEY: 72d2f08c77405800ae26
+    REVERB_APP_SECRET: ${REVERB_APP_SECRET:-aleri-local-secret}
+    REVERB_HOST: reverb
+    REVERB_PORT: "8080"
+    REVERB_SCHEME: http
+    RUN_REVERB: "false"
+    TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+    TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+  volumes:
+    # Archivos generados por la app y la APP_KEY compartida entre contenedores
+    - backend-storage:/var/www/html/storage/app
+
+services:
+  db:
+    image: mariadb:10.11
+    restart: unless-stopped
+    environment:
+      MARIADB_DATABASE: ${DB_DATABASE:-aleri}
+      MARIADB_USER: ${DB_USERNAME:-aleri}
+      MARIADB_PASSWORD: ${DB_PASSWORD:-aleri-secret}
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-aleri-root-secret}
+    volumes:
+      - db-data:/var/lib/mysql
+    networks:
+      - backend-net
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  # Tarea de un solo uso: migra y siembra la base antes de que arranque la API.
+  # Separarla evita que varias replicas del backend migren a la vez.
+  migrate:
+    <<: *backend-base
+    restart: "no"
+    environment:
+      <<: *backend-env
+      RUN_MIGRATIONS: "true"
+      SEED_DEMO: ${SEED_DEMO:-true}
+      # Al sembrar no hay a quien notificar en tiempo real (Reverb aun no arranca)
+      BROADCAST_CONNECTION: log
+    command: ["php", "-r", "echo \"[aleri] Base de datos lista\\n\";"]
+    healthcheck:
+      disable: true
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - backend-net
+
+  backend:
+    <<: *backend-base
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - backend-net
+      - frontend-net
+    deploy:
+      resources:
+        limits:
+          memory: 384M
+
+  reverb:
+    <<: *backend-base
+    command: ["php", "artisan", "reverb:start", "--host=0.0.0.0", "--port=8080"]
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 8080 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - backend-net
+      - frontend-net
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  web:
+    build:
+      context: ./frontend
+    image: ${ALERI_IMAGE_PREFIX:-aleri}-frontend:${ALERI_TAG:-latest}
+    restart: unless-stopped
+    ports:
+      - "${ALERI_PORT:-8000}:8080"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - frontend-net
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+
+  # Simulador de sensores: solo arranca con --profile demo
+  simulator:
+    build:
+      context: ./simulator
+    image: ${ALERI_IMAGE_PREFIX:-aleri}-simulator:${ALERI_TAG:-latest}
+    profiles: ["demo"]
+    restart: on-failure
+    environment:
+      ALERI_API_URL: http://web:8080/api
+      ALERI_EMAIL: admin@aleri.mining
+      ALERI_PASSWORD: password
+      READING_INTERVAL_MS: ${READING_INTERVAL_MS:-8000}
+      FAILURE_CHANCE_PERCENT: ${FAILURE_CHANCE_PERCENT:-20}
+    depends_on:
+      web:
+        condition: service_healthy
+    networks:
+      - frontend-net
+
+volumes:
+  db-data:
+  backend-storage:
+
+networks:
+  # Red interna: la base de datos no es accesible desde fuera de Docker
+  backend-net:
+    internal: true
+  frontend-net:

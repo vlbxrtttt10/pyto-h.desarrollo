@@ -13,7 +13,9 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
-        //
+        // En contenedores la app queda detras de Nginx o del proxy de Render:
+        // confiar en sus cabeceras para detectar HTTPS y la IP real del cliente
+        $middleware->trustProxies(at: '*');
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         //

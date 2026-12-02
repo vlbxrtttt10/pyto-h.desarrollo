@@ -30,16 +30,26 @@ async function login() {
 }
 
 async function fetchFleet() {
-  const [equipmentsRes, componentsRes] = await Promise.all([
-    client.get('/equipments'),
-    client.get('/components'),
-  ])
+  const { data: equipments } = await client.get('/equipments')
 
-  if (equipmentsRes.data.length === 0 || componentsRes.data.length === 0) {
-    throw new Error('No hay equipos o componentes cargados en Aleri. Corre el seeder del backend primero (php artisan migrate:fresh --seed).')
+  // Cada lectura pertenece a un componente instalado en un equipo concreto
+  // (equipment_component), asi que se carga el detalle de cada equipo
+  const details = await Promise.all(
+    equipments.map((equipment) => client.get(`/equipments/${equipment.id}`).then((res) => res.data)),
+  )
+  const installed = details.flatMap((equipment) =>
+    (equipment.equipment_components || []).map((equipmentComponent) => ({
+      equipment,
+      equipmentComponent,
+      component: equipmentComponent.component,
+    })),
+  )
+
+  if (installed.length === 0) {
+    throw new Error('No hay componentes instalados en los equipos de Aleri. Carga los datos de ejemplo primero (php artisan db:seed --class=DemoDataSeeder).')
   }
 
-  return { equipments: equipmentsRes.data, components: componentsRes.data }
+  return { equipments, installed }
 }
 
 function randomBetween(min, max) {
@@ -85,12 +95,11 @@ function round2(value) {
   return Math.round(value * 100) / 100
 }
 
-async function sendReading(equipment, component) {
+async function sendReading({ equipment, equipmentComponent, component }) {
   const { values, failureType } = generateReading(component)
 
   const payload = {
-    equipment_id: equipment.id,
-    component_id: component.id,
+    equipment_component_id: equipmentComponent.id,
     read_at: new Date().toISOString(),
     ...values,
   }
@@ -108,11 +117,8 @@ async function sendReading(equipment, component) {
 }
 
 async function tick(fleet) {
-  const equipment = randomItem(fleet.equipments)
-  const component = randomItem(fleet.components)
-
   try {
-    await sendReading(equipment, component)
+    await sendReading(randomItem(fleet.installed))
   } catch (err) {
     const message = err.response?.data?.message || err.message
     log(`❌ Error enviando lectura: ${message}`)
@@ -123,7 +129,7 @@ async function main() {
   log('Simulador de sensores Aleri (PLC -> API) iniciando...')
   await login()
   const fleet = await fetchFleet()
-  log(`Flota cargada: ${fleet.equipments.length} equipos, ${fleet.components.length} componentes.`)
+  log(`Flota cargada: ${fleet.equipments.length} equipos, ${fleet.installed.length} componentes instalados.`)
   log(`Enviando una lectura cada ${INTERVAL_MS / 1000}s (probabilidad de falla simulada: ${FAILURE_CHANCE_PERCENT}%). Ctrl+C para detener.`)
 
   await tick(fleet)
