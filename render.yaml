@@ -1,0 +1,65 @@
+# Blueprint de Render: define el servicio del backend como codigo.
+# En Render: New > Blueprint > elegir este repositorio. Las variables con
+# "sync: false" se piden una sola vez al crear el servicio (son secretos).
+#
+# El despliegue no es automatico desde Render (autoDeploy: false): lo dispara
+# el pipeline de CD de GitHub Actions solo despues de que pasa el CI.
+
+services:
+  - type: web
+    name: aleri-api
+    runtime: docker
+    plan: free
+    region: virginia
+    branch: main
+    dockerContext: ./backend
+    dockerfilePath: ./backend/Dockerfile
+    healthCheckPath: /up
+    autoDeploy: false
+    envVars:
+      - key: APP_KEY
+        generateValue: true
+      - key: APP_ENV
+        value: production
+      - key: APP_DEBUG
+        value: "false"
+      # URL del frontend en Netlify (CORS), por ejemplo https://aleri.netlify.app
+      - key: FRONTEND_URL
+        sync: false
+
+      # Base de datos MySQL en Aiven (datos de la pestana "Overview" del servicio)
+      - key: DB_CONNECTION
+        value: mysql
+      - key: DB_HOST
+        sync: false
+      - key: DB_PORT
+        sync: false
+      - key: DB_DATABASE
+        value: defaultdb
+      - key: DB_USERNAME
+        value: avnadmin
+      - key: DB_PASSWORD
+        sync: false
+      # Contenido del certificado "CA certificate" de Aiven (Aiven exige SSL)
+      - key: DB_CA_CERT
+        sync: false
+
+      # Migrar y sembrar al arrancar (siembra solo si la base esta vacia)
+      - key: RUN_MIGRATIONS
+        value: "true"
+      - key: SEED_DEMO
+        value: "true"
+
+      # Tiempo real: Reverb corre dentro del mismo contenedor detras de Nginx (/app)
+      - key: REVERB_APP_ID
+        value: aleri
+      - key: REVERB_APP_KEY
+        value: 72d2f08c77405800ae26
+      - key: REVERB_APP_SECRET
+        generateValue: true
+
+      # Telegram es opcional: si se deja vacio, no se envian alertas
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
