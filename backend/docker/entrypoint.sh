@@ -13,6 +13,17 @@ if [ -n "$DB_CA_CERT" ]; then
     export MYSQL_ATTR_SSL_CA=/tmp/db-ca.pem
 fi
 
+# Render genera APP_KEY como base64 de 32 bytes, pero Laravel exige el prefijo "base64:"
+case "$APP_KEY" in
+    base64:*|"") ;;
+    *) [ "${#APP_KEY}" -eq 44 ] && APP_KEY="base64:$APP_KEY" && export APP_KEY ;;
+esac
+
+# En Render la URL publica llega en RENDER_EXTERNAL_URL
+if [ -z "$APP_URL" ] && [ -n "$RENDER_EXTERNAL_URL" ]; then
+    export APP_URL="$RENDER_EXTERNAL_URL"
+fi
+
 # Si no se definio APP_KEY (uso local con docker compose), se genera una sola vez
 # y se guarda en storage/app, que es un volumen compartido entre los contenedores.
 if [ -z "$APP_KEY" ]; then

@@ -64,3 +64,46 @@ jobs:
 
       - name: Build (Vite)
         run: npm run build
+
+  docker:
+    name: Contenedores (docker compose)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Construir imagenes
+        run: docker compose --profile demo build
+
+      - name: Levantar el sistema completo
+        run: docker compose --profile demo up -d --wait --wait-timeout 300
+
+      - name: Prueba de humo (login, API, SPA y WebSocket)
+        run: |
+          set -e
+          B=http://localhost:8000
+          TOKEN=$(curl -fsS -X POST -H 'Content-Type: application/json' \
+            -d '{"email":"admin@aleri.mining","password":"password"}' \
+            $B/api/auth/login | jq -r .token)
+          test -n "$TOKEN" && test "$TOKEN" != null
+          EQUIPOS=$(curl -fsS -H "Authorization: Bearer $TOKEN" $B/api/equipments | jq length)
+          echo "Equipos cargados: $EQUIPOS"
+          test "$EQUIPOS" -gt 0
+          curl -fsS -o /dev/null $B/equipos
+          CODE=$(curl -s -o /dev/null -m 5 -w '%{http_code}' \
+            -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' \
+            -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "$B/app/72d2f08c77405800ae26?protocol=7" || true)
+          echo "WebSocket: HTTP $CODE"
+          test "$CODE" = 101
+
+      - name: Escalado del backend a 2 replicas
+        run: |
+          docker compose --profile demo up -d --scale backend=2 --wait --wait-timeout 180
+          test "$(docker compose ps backend --status running -q | wc -l)" -eq 2
+
+      - name: Logs si algo fallo
+        if: failure()
+        run: docker compose --profile demo logs --tail 80
+
+      - name: Apagar
+        if: always()
+        run: docker compose --profile demo down -v

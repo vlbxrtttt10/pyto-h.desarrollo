@@ -1,10 +1,10 @@
 name: CD
 
 on:
-  # Cada merge a main se despliega en GitHub Pages
+  # Cada merge a main se despliega en la nube (backend en Render, frontend en Netlify)
   push:
     branches: [main]
-    # Cada tag de version publica un Release con los paquetes listos para instalar
+    # Cada tag de version publica las imagenes Docker y un Release con los paquetes
     tags: ['v*']
   workflow_dispatch:
 
@@ -20,52 +20,142 @@ jobs:
     name: CI
     uses: ./.github/workflows/ci.yml
 
-  build-pages:
-    name: Build frontend (GitHub Pages)
+  deploy-backend:
+    name: Deploy backend (Render)
     needs: ci
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    environment:
+      name: production-backend
+      url: ${{ vars.RENDER_API_URL || format('{0}/{1}', github.server_url, github.repository) }}
+    env:
+      RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+      RENDER_API_URL: ${{ vars.RENDER_API_URL }}
+    steps:
+      # Mientras no esten configurados los secretos, se omite el despliegue sin fallar
+      - name: Verificar configuracion
+        id: check
+        run: |
+          if [ -z "$RENDER_DEPLOY_HOOK_URL" ] || [ -z "$RENDER_API_URL" ]; then
+            echo "::warning::Despliegue omitido: faltan el secreto RENDER_DEPLOY_HOOK_URL o la variable RENDER_API_URL (Settings > Secrets and variables > Actions)"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Render reconstruye la imagen desde backend/Dockerfile y migra la base al arrancar
+      - name: Disparar el despliegue en Render
+        if: steps.check.outputs.ok == 'true'
+        run: curl -fsS -X POST "$RENDER_DEPLOY_HOOK_URL" > /dev/null
+
+      # El plan gratuito tarda en construir y "despertar": se espera hasta 15 minutos
+      - name: Esperar a que la API responda
+        if: steps.check.outputs.ok == 'true'
+        run: |
+          sleep 60
+          for i in $(seq 1 56); do
+            if curl -fsS -m 10 "${RENDER_API_URL%/}/up" > /dev/null; then
+              echo "API disponible en $RENDER_API_URL"
+              exit 0
+            fi
+            echo "Esperando a la API ($i/56)..."
+            sleep 15
+          done
+          echo "::error::La API no respondio a tiempo"
+          exit 1
+
+  deploy-frontend:
+    name: Deploy frontend (Netlify)
+    needs: ci
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment:
+      name: production-frontend
+      url: ${{ vars.NETLIFY_SITE_URL || format('{0}/{1}', github.server_url, github.repository) }}
+    env:
+      NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+      NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
+      RENDER_API_URL: ${{ vars.RENDER_API_URL }}
     defaults:
       run:
         working-directory: frontend
     steps:
       - uses: actions/checkout@v4
 
+      - name: Verificar configuracion
+        id: check
+        run: |
+          if [ -z "$NETLIFY_AUTH_TOKEN" ] || [ -z "$NETLIFY_SITE_ID" ] || [ -z "$RENDER_API_URL" ]; then
+            echo "::warning::Despliegue omitido: faltan los secretos NETLIFY_AUTH_TOKEN / NETLIFY_SITE_ID o la variable RENDER_API_URL"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/setup-node@v4
+        if: steps.check.outputs.ok == 'true'
         with:
           node-version: '22'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
       - name: Instalar dependencias
+        if: steps.check.outputs.ok == 'true'
         run: npm ci
 
-      - name: Build
-        env:
-          VITE_BASE: /${{ github.event.repository.name }}/
-        run: npm run build
+      # La API y los WebSockets apuntan al backend en Render (HTTPS / WSS por el puerto 443)
+      - name: Build apuntando al backend en Render
+        if: steps.check.outputs.ok == 'true'
+        run: |
+          API="${RENDER_API_URL%/}"
+          export VITE_API_URL="$API/api"
+          export VITE_REVERB_HOST="${API#https://}"
+          export VITE_REVERB_PORT=443
+          export VITE_REVERB_SCHEME=https
+          npm run build
 
-      # GitHub Pages no conoce las rutas de la SPA: 404.html devuelve la app y React Router resuelve la ruta
-      - name: Fallback para rutas de la SPA
-        run: cp dist/index.html dist/404.html
+      - name: Publicar en Netlify
+        if: steps.check.outputs.ok == 'true'
+        run: npx --yes netlify-cli@17 deploy --prod --dir=dist --site="$NETLIFY_SITE_ID" --auth="$NETLIFY_AUTH_TOKEN" --message="${GITHUB_SHA::7}"
 
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: frontend/dist
-
-  deploy-pages:
-    name: Deploy a GitHub Pages
-    needs: build-pages
+  images:
+    name: Publicar imagenes Docker (GHCR)
+    needs: ci
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        image: [backend, frontend, simulator]
     steps:
-      - id: deployment
-        uses: actions/deploy-pages@v4
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/aleri-${{ matrix.image }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=raw,value=latest
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: ./${{ matrix.image }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
 
   release:
     name: Publicar Release
